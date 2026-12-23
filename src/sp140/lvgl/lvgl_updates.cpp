@@ -3,6 +3,7 @@
 #include "../../../inc/sp140/time_utils.h"
 #include "../../../inc/sp140/monitor_config.h"  // For direct threshold access
 #include "../../../inc/sp140/globals.h"
+#include "../../../inc/sp140/mode.h"
 #include "../../../inc/sp140/vibration_pwm.h"
 #include "../../../inc/sp140/shared-config.h"
 #include "../../../inc/sp140/ble.h"
@@ -666,7 +667,7 @@ void updateLvglMainScreen(
 
   // Update performance mode - Re-added this section
   if (perf_mode_label != NULL) {  // Check object exists
-      setLabelText(perf_mode_label, deviceData.performance_mode == 0 ? "CHILL " : "SPORT");
+      setLabelText(perf_mode_label, readPerformanceMode(deviceData) == 0 ? "CHILL " : "SPORT");
   }
 
   // Update armed time

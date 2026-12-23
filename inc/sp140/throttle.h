@@ -65,7 +65,8 @@ int potRawToPwm(uint16_t raw);
 int potRawToModePwm(uint16_t raw, uint8_t performance_mode);
 
 /**
- * Apply mode-based ramp (us/tick) and clamp to the mode's max PWM.
+ * Limit the target to the selected mode, then apply its ramp (us/tick).
+ * An output above the new Chill limit ramps down from its last Sport value.
  * Updates `prevPwm` with the final value.
  *
  * @param pwmAvg            Smoothed PWM input (microseconds)
@@ -74,16 +75,6 @@ int potRawToModePwm(uint16_t raw, uint8_t performance_mode);
  * @return Final PWM to send to ESC (microseconds)
  */
 int applyModeRampClamp(int pwmAvg, int& prevPwm, uint8_t performance_mode);
-
-// Throttle PWM filter (8-sample ring buffer)
-/** Clear the internal PWM smoothing buffer. */
-void throttleFilterClear();
-/** Clear and pre-fill the buffer with `pwmValue` for a smooth restart. */
-void throttleFilterReset(int pwmValue);
-/** Push a new PWM sample into the smoothing buffer. */
-void throttleFilterPush(int pwmValue);
-/** Return the averaged PWM from the smoothing buffer. */
-int throttleFilterAverage();
 
 /**
  * Checks if throttle is in safe position (below threshold)
@@ -107,9 +98,10 @@ bool throttleEngaged();
  * PWM output range.
  *
  * @param performance_mode 0 = CHILL, 1 = SPORT
+ * @param leavingCruise Seed all eight samples from the current lever on manual takeover.
  * @return Smoothed PWM value from throttle input
  */
-int getSmoothedThrottlePwm(uint8_t performance_mode);
+int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise = false);
 
 /**
  * Reset throttle state for clean startup/disarm.

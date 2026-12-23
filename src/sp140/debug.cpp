@@ -1,4 +1,5 @@
 #include "sp140/debug.h"
+#include "sp140/mode.h"
 #include "sp140/time_utils.h"
 
 static unsigned long last_update = 0;
@@ -93,7 +94,7 @@ void printDeviceData(const STR_DEVICE_DATA_140_V1& deviceData) {
   Serial.print(F("metric alt "));
   Serial.println(deviceData.metric_alt);
   Serial.print(F("performance mode "));
-  Serial.println(deviceData.performance_mode);
+  Serial.println(readPerformanceMode(deviceData));
   Serial.print(F("theme "));
   Serial.println(deviceData.theme);
   Serial.print(F("armed time "));

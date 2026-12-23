@@ -7,7 +7,7 @@
 // Access board configuration from main unit
 extern HardwareConfig board_config;
 
-// Internal PWM smoothing buffer (8 samples)
+// Owned exclusively by the throttle task, including disarm and cruise exit.
 static CircularBuffer<int, 8> pwmBuffer;
 static volatile uint16_t last_pot_raw = 0;
 
@@ -72,26 +72,27 @@ int potRawToModePwm(uint16_t raw, uint8_t performance_mode) {
 
 /**
  * Apply mode-specific ramp limiting (in microseconds per tick) and clamp
- * the result to the current mode's max PWM. Updates prevPwm to the final value.
+ * the target to the current mode's max PWM. Updates prevPwm to the final value.
  */
 int applyModeRampClamp(int pwmAvg, int& prevPwm, uint8_t performance_mode) {
   const int rampRateUs = (performance_mode == 0) ? CHILL_MODE_RAMP_RATE : SPORT_MODE_RAMP_RATE;
   const int maxPWM = (performance_mode == 0) ? CHILL_MODE_MAX_PWM : ESC_MAX_PWM;
 
-  int limitedPwm = limitedThrottle(pwmAvg, prevPwm, rampRateUs);
-  int clampedPwm = constrain(limitedPwm, ESC_MIN_PWM, maxPWM);
-  prevPwm = clampedPwm;
-  return clampedPwm;
+  // On a live Sport -> Chill switch the previous output can exceed the new
+  // ceiling. Ramp down to it rather than cutting up to 180 us in a single tick.
+  const int target = constrain(pwmAvg, ESC_MIN_PWM, maxPWM);
+  prevPwm = limitedThrottle(target, constrain(prevPwm, ESC_MIN_PWM, ESC_MAX_PWM), rampRateUs);
+  return prevPwm;
 }
 
 // Buffer helpers
 /** Clear all samples from the internal PWM smoothing buffer. */
-void throttleFilterClear() {
+static void throttleFilterClear() {
   pwmBuffer.clear();
 }
 
 /** Clear and pre-fill the buffer with the given PWM value for smooth transitions. */
-void throttleFilterReset(int pwmValue) {
+static void throttleFilterReset(int pwmValue) {
   pwmBuffer.clear();
   // Use while loop - cleaner for filling to capacity
   while (!pwmBuffer.isFull()) {
@@ -100,12 +101,12 @@ void throttleFilterReset(int pwmValue) {
 }
 
 /** Push a new PWM sample into the smoothing buffer. */
-void throttleFilterPush(int pwmValue) {
+static void throttleFilterPush(int pwmValue) {
   pwmBuffer.push(pwmValue);
 }
 
 /** Average and return the current PWM from the smoothing buffer. */
-int throttleFilterAverage() {
+static int throttleFilterAverage() {
   if (pwmBuffer.isEmpty()) return 0;
 
   // Use int32_t for clarity and avoid casts
@@ -123,15 +124,19 @@ int throttleFilterAverage() {
  * PWM output range (chill: 1035-1770, sport: 1035-1950).
  *
  * @param performance_mode 0 = CHILL, 1 = SPORT
+ * @param leavingCruise Seed all eight samples from the current lever on manual takeover.
  * @return Smoothed PWM value from throttle input
  */
-int getSmoothedThrottlePwm(uint8_t performance_mode) {
+int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise) {
   // Read and convert raw pot to mode-specific PWM range
   int potValRaw = readThrottleRaw();
   int targetPwm = potRawToModePwm(potValRaw, performance_mode);
 
-  // Smooth in PWM domain using ring buffer
-  throttleFilterPush(targetPwm);
+  if (leavingCruise) {
+    throttleFilterReset(targetPwm);
+  } else {
+    throttleFilterPush(targetPwm);
+  }
   return throttleFilterAverage();
 }
 

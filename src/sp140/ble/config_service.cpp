@@ -16,6 +16,7 @@
 #include "sp140/device_settings.h"
 #include "sp140/device_state.h"
 #include "sp140/globals.h"
+#include "sp140/mode.h"
 #include "sp140/throttle.h"
 #include "version.h"
 #include "sp140/ble/ota_service.h"
@@ -68,19 +69,19 @@ class MetricAltCallbacks : public NimBLECharacteristicCallbacks {
 
 class PerformanceModeCallbacks : public NimBLECharacteristicCallbacks {
   void onRead(NimBLECharacteristic* characteristic, NimBLEConnInfo&) override {
-    characteristic->setValue(&deviceData.performance_mode, sizeof(deviceData.performance_mode));
+    const uint8_t mode = readPerformanceMode(deviceData);
+    characteristic->setValue(&mode, sizeof(mode));
   }
 
   void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& connInfo) override {
     std::string value = characteristic->getValue();
-    if (value.length() != 1 || !setPerformanceModeIfDisarmed(static_cast<uint8_t>(value[0]))) {
+    if (value.length() != 1 ||
+        !setRemotePerformanceMode(static_cast<uint8_t>(value[0]), ModeSource::Bluetooth)) {
       // NimBLE caches the received value before invoking onWrite.
       onRead(characteristic, connInfo);
       USBSerial.println("Performance mode write rejected");
       return;
     }
-    ::writeDeviceData();
-    USBSerial.println("Performance mode saved to Preferences");
   }
 };
 
@@ -512,7 +513,8 @@ void initConfigBleService(NimBLEServer* server, const std::string& uniqueId) {
       kReadWriteSecure);
   static PerformanceModeCallbacks performanceModeCallbacks;
   performanceMode->setCallbacks(&performanceModeCallbacks);
-  performanceMode->setValue(&deviceData.performance_mode, sizeof(deviceData.performance_mode));
+  const uint8_t initialMode = readPerformanceMode(deviceData);
+  performanceMode->setValue(&initialMode, sizeof(initialMode));
 
   NimBLECharacteristic* screenRotation = configService->createCharacteristic(
       NimBLEUUID(SCREEN_ROTATION_UUID),

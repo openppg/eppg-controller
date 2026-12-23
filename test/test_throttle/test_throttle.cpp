@@ -150,15 +150,65 @@ TEST(ThrottleTest, ApplyModeRampClamp) {
     result = applyModeRampClamp(1500, prevPwm, 1);
     EXPECT_EQ(result, 1062);     // Should ramp by SPORT_MODE_RAMP_RATE (27)
 
-    // Test CHILL mode max PWM clamping
+    // A previous Sport output above Chill's cap must come down smoothly.
     prevPwm = 1840;
     result = applyModeRampClamp(1900, prevPwm, 0);
-    EXPECT_EQ(result, 1770);     // Should clamp to CHILL_MODE_MAX_PWM
+    EXPECT_EQ(result, 1824);
+    for (int i = 0; i < 5; ++i) applyModeRampClamp(1900, prevPwm, 0);
+    EXPECT_EQ(prevPwm, CHILL_MODE_MAX_PWM);
 
     // Test SPORT mode allows higher PWM
     prevPwm = 1840;
     result = applyModeRampClamp(1900, prevPwm, 1);
     EXPECT_EQ(result, 1867);     // Should ramp by 27, not clamp yet
+}
+
+TEST(ThrottleTest, SteadyLeverSwitchRampsBothWaysAcrossEntireAdcRange) {
+    for (int raw = 0; raw <= 4095; ++raw) {
+        setTestAnalogReadValue(raw);
+        for (uint8_t mode : {0, 1}) {
+            int prev = potRawToModePwm(raw, 1 - mode);
+            throttleFilterReset(prev);
+            const int target = potRawToModePwm(raw, mode);
+            const int ticks = mode ? 8 : 12;
+            for (int tick = 0; tick <= ticks; ++tick) {
+                const int before = prev;
+                const int out = applyModeRampClamp(getSmoothedThrottlePwm(mode), prev, mode);
+                ASSERT_GE(out, std::min(before, target)) << raw;
+                ASSERT_LE(out, std::max(before, target)) << raw;
+                ASSERT_LE(out - before, SPORT_MODE_RAMP_RATE) << raw;
+                ASSERT_LE(before - out, CHILL_MODE_RAMP_RATE * DECEL_MULTIPLIER) << raw;
+                if (tick + 1 >= ticks) ASSERT_EQ(out, target) << raw;
+            }
+        }
+    }
+}
+
+TEST(ThrottleTest, CruiseHoldsThroughModeChangesAndExitsTowardFreshTrigger) {
+    int prev = 1600;
+    throttleFilterReset(prev);
+    uint16_t held = 0;
+    ASSERT_EQ(cruiseOutputTick(true, nullptr, held, prev, 0), 1600);
+    setTestAnalogReadValue(0);
+    const uint16_t trim = 1300;
+    cruiseOutputTick(false, &trim, held, prev, 0);
+    for (int i = 0; i < 20; ++i) cruiseOutputTick(false, nullptr, held, prev, 0);
+    ASSERT_EQ(prev, trim);
+    for (uint8_t mode : {1, 0}) {
+        EXPECT_EQ(cruiseOutputTick(false, nullptr, held, prev, mode), trim);
+        EXPECT_EQ(held, trim);
+    }
+    // Seven stale 1600 samples would pull the first command UP after release.
+    EXPECT_EQ(applyModeRampClamp(getSmoothedThrottlePwm(0, true), prev, 0), 1284);
+    EXPECT_EQ(getSmoothedThrottlePwm(0), ESC_MIN_PWM);
+
+    // Taking over with more trigger after a switch uses the new mode's map.
+    ASSERT_EQ(cruiseOutputTick(true, nullptr, held, prev, 0), 1284);
+    ASSERT_EQ(cruiseOutputTick(false, nullptr, held, prev, 1), 1284);
+    setTestAnalogReadValue(4095);
+    const int fresh = getSmoothedThrottlePwm(1, true);
+    EXPECT_EQ(fresh, ESC_MAX_PWM);
+    EXPECT_EQ(applyModeRampClamp(fresh, prev, 1), 1284 + SPORT_MODE_RAMP_RATE);
 }
 
 // Test deceleration clamping at ESC minimum floor
