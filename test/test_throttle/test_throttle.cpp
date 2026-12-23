@@ -281,6 +281,98 @@ TEST(ThrottleTest, SwitchingBackMidRampUsesLatestModeOnTheVeryNextTick) {
     }
 }
 
+// Settles the output at `raw` in `mode`, as if the lever had been held there.
+static int settleArmed(int raw, uint8_t mode) {
+    int prev = ESC_MIN_PWM;
+    resetThrottleState(prev);
+    setTestAnalogReadValue(raw);
+    for (int i = 0; i < 200; ++i) armedOutputTick(prev, mode, mode, false);
+    return prev;
+}
+
+// Ticks until idle after the lever is let go.
+static int ticksToIdle(int& prev, uint8_t mode, uint8_t previousMode) {
+    setTestAnalogReadValue(0);
+    for (int tick = 1; tick <= 200; ++tick) {
+        const int before = prev;
+        const int out = armedOutputTick(prev, mode, previousMode, false);
+        previousMode = mode;
+        EXPECT_LE(out, before);
+        EXPECT_LE(before - out, SPORT_MODE_RAMP_RATE * DECEL_MULTIPLIER);
+        EXPECT_GE(out, ESC_MIN_PWM);
+        if (out == ESC_MIN_PWM) return tick;
+    }
+    return -1;
+}
+
+TEST(ThrottleTest, LettingGoDuringSwitchToChillFallsAtSportRate) {
+    int prev = settleArmed(4095, 1);
+    const int sport = ticksToIdle(prev, 1, 1);
+    prev = settleArmed(4095, 0);
+    const int chill = ticksToIdle(prev, 0, 0);
+    EXPECT_EQ(sport, 17);   // 340 ms
+    EXPECT_EQ(chill, 46);   // 920 ms, unchanged
+
+    // Let go on the same tick as the switch, or anywhere during the ramp.
+    for (int raw = 400; raw <= 4095; raw += 5) {
+        prev = settleArmed(raw, 1);
+        const int sportTicks = ticksToIdle(prev, 1, 1);
+        for (int held = 0; held <= 11; ++held) {
+            prev = settleArmed(raw, 1);
+            uint8_t previousMode = 1;
+            for (int i = 0; i < held; ++i) {
+                armedOutputTick(prev, 0, previousMode, false);
+                previousMode = 0;
+            }
+            if (held > 0 && prev <= potRawToModePwm(raw, 0)) break;  // switch finished
+            ASSERT_LE(ticksToIdle(prev, 0, previousMode), sportTicks) << raw << " held " << held;
+        }
+    }
+}
+
+TEST(ThrottleTest, FasterLetGoIsLimitedToTheSwitch) {
+    // Lever still held: the switch itself keeps Chill's gentle ramp.
+    int prev = settleArmed(4095, 1);
+    EXPECT_EQ(armedOutputTick(prev, 0, 1, false), 1934);
+    // Easing off part way is still Chill's rate.
+    setTestAnalogReadValue(2048);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1918);
+    // Let go: Sport's rate. Squeeze again: straight back to Chill's.
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1864);
+    setTestAnalogReadValue(4095);
+    EXPECT_GE(armedOutputTick(prev, 0, 0, false), 1864 - 16);
+
+    // Once the switch has finished, letting go is ordinary Chill.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    for (int i = 0; i < 20; ++i) armedOutputTick(prev, 0, 0, false);
+    ASSERT_EQ(prev, CHILL_MODE_MAX_PWM);
+    EXPECT_EQ(ticksToIdle(prev, 0, 0), 46);
+
+    // Neither a disarm nor a cruise exit carries it over.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    resetThrottleState(prev);
+    prev = 1500;
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1484);
+    prev = settleArmed(2048, 1);
+    armedOutputTick(prev, 0, 1, false);
+    prev = 1500;
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, true), 1484);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1468);
+
+    // Switching back to Sport part way ends it.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    armedOutputTick(prev, 1, 0, false);
+    setTestAnalogReadValue(0);
+    const int before = prev;
+    EXPECT_EQ(armedOutputTick(prev, 1, 1, false), before - 54);
+}
+
 // Test getSmoothedThrottlePwm mode-aware mapping + smoothing behavior
 TEST(ThrottleTest, GetSmoothedThrottlePwmModeAwareAndSmoothing) {
     // CHILL full-stick should map to chill max

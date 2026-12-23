@@ -1313,11 +1313,14 @@ void handleThrottle() {
   static uint16_t cruiseSetpointPWM = ESC_MIN_PWM;
   static int prevPwm = ESC_MIN_PWM;  // Previous PWM for ramping
   static bool wasCruising = false;
+  static uint8_t lastMode = 0;
   uint16_t newPWM;
 
   // One mode for the whole tick, even if a phone writes during an ADC read.
   const DeviceState state = currentState;
   const uint8_t mode = readPerformanceMode(deviceData);
+  const uint8_t previousMode = lastMode;
+  lastMode = mode;
 
   // Entering cruise: hold exactly the output this task was already sending.
   // Latching here (not via the queue from another task) means no tick can run
@@ -1363,8 +1366,7 @@ void handleThrottle() {
   case ARMED:
     // Only the throttle task updates the filter. On either kind of cruise
     // exit, seed it before the first manual output, using this tick's lever.
-    finalPwm = applyModeRampClamp(getSmoothedThrottlePwm(mode, leavingCruise),
-                                  prevPwm, mode);
+    finalPwm = armedOutputTick(prevPwm, mode, previousMode, leavingCruise);
     armedOutputPwm = finalPwm;
     break;
   }

@@ -10,6 +10,9 @@ extern HardwareConfig board_config;
 // Owned exclusively by the throttle task, including disarm and cruise exit.
 static CircularBuffer<uint16_t, 8> leverBuffer;
 static volatile uint16_t last_pot_raw = 0;
+// True from a live Sport -> Chill switch until the output reaches the Chill
+// level for the lever. Throttle task only.
+static bool easingIntoChill = false;
 
 /**
  * Throttle easing function based on threshold/performance mode
@@ -109,12 +112,33 @@ int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise) {
   return sum / leverBuffer.size();
 }
 
+int armedOutputTick(int& prevPwm, uint8_t performance_mode, uint8_t previousMode,
+                    bool leavingCruise) {
+  const int target = getSmoothedThrottlePwm(performance_mode, leavingCruise);
+
+  if (performance_mode != 0 || leavingCruise) {
+    easingIntoChill = false;
+  } else if (previousMode != 0) {
+    easingIntoChill = true;
+  }
+  if (prevPwm <= target) easingIntoChill = false;
+
+  // Letting go during the switch means "power off now", so don't make the
+  // pilot wait out Chill's slower ramp from a Sport output.
+  if (easingIntoChill && getLastThrottleRaw() < POT_ENGAGEMENT_LEVEL) {
+    prevPwm = limitedThrottle(target, prevPwm, SPORT_MODE_RAMP_RATE);
+    return prevPwm;
+  }
+  return applyModeRampClamp(target, prevPwm, performance_mode);
+}
+
 /**
  * Reset throttle state for clean startup/disarm.
  * Clears smoothing buffer and resets previous PWM tracking.
  */
 void resetThrottleState(int& prevPwm) {
   prevPwm = ESC_MIN_PWM;
+  easingIntoChill = false;
   throttleFilterClear();
 }
 

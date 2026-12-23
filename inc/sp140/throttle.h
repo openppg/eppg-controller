@@ -104,6 +104,24 @@ bool throttleEngaged();
 int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise = false);
 
 /**
+ * One throttle-task tick while ARMED: read and smooth the lever, then ramp the
+ * output toward it at the mode's rate.
+ *
+ * One exception to the mode's rate: if the lever is let go (below
+ * POT_ENGAGEMENT_LEVEL) while the output is still easing down from a live
+ * Sport -> Chill switch, it falls to idle at Sport's rate. Squeezing again
+ * returns to Chill's rate.
+ *
+ * @param prevPwm          Previous output, updated to the new one
+ * @param performance_mode Mode for this tick (0 = CHILL, 1 = SPORT)
+ * @param previousMode     Mode used on the previous tick
+ * @param leavingCruise    First manual tick after cruise
+ * @return Final PWM to send to ESC (microseconds)
+ */
+int armedOutputTick(int& prevPwm, uint8_t performance_mode, uint8_t previousMode,
+                    bool leavingCruise);
+
+/**
  * Reset throttle state for clean startup/disarm.
  * Clears smoothing buffer and resets previous PWM tracking.
  *
