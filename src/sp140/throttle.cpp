@@ -7,9 +7,12 @@
 // Access board configuration from main unit
 extern HardwareConfig board_config;
 
-// Internal PWM smoothing buffer (8 samples)
-static CircularBuffer<int, 8> pwmBuffer;
+// Owned exclusively by the throttle task, including disarm and cruise exit.
+static CircularBuffer<uint16_t, 8> leverBuffer;
 static volatile uint16_t last_pot_raw = 0;
+// True from a live Sport -> Chill switch until the output reaches the Chill
+// level for the lever. Throttle task only.
+static bool easingIntoChill = false;
 
 /**
  * Throttle easing function based on threshold/performance mode
@@ -72,67 +75,61 @@ int potRawToModePwm(uint16_t raw, uint8_t performance_mode) {
 
 /**
  * Apply mode-specific ramp limiting (in microseconds per tick) and clamp
- * the result to the current mode's max PWM. Updates prevPwm to the final value.
+ * the target to the current mode's max PWM. Updates prevPwm to the final value.
  */
 int applyModeRampClamp(int pwmAvg, int& prevPwm, uint8_t performance_mode) {
   const int rampRateUs = (performance_mode == 0) ? CHILL_MODE_RAMP_RATE : SPORT_MODE_RAMP_RATE;
   const int maxPWM = (performance_mode == 0) ? CHILL_MODE_MAX_PWM : ESC_MAX_PWM;
 
-  int limitedPwm = limitedThrottle(pwmAvg, prevPwm, rampRateUs);
-  int clampedPwm = constrain(limitedPwm, ESC_MIN_PWM, maxPWM);
-  prevPwm = clampedPwm;
-  return clampedPwm;
+  // On a live Sport -> Chill switch the previous output can exceed the new
+  // ceiling. Ramp down to it rather than cutting up to 180 us in a single tick.
+  const int target = constrain(pwmAvg, ESC_MIN_PWM, maxPWM);
+  prevPwm = limitedThrottle(target, constrain(prevPwm, ESC_MIN_PWM, ESC_MAX_PWM), rampRateUs);
+  return prevPwm;
 }
 
-// Buffer helpers
-/** Clear all samples from the internal PWM smoothing buffer. */
-void throttleFilterClear() {
-  pwmBuffer.clear();
+static void throttleFilterClear() {
+  leverBuffer.clear();
 }
 
-/** Clear and pre-fill the buffer with the given PWM value for smooth transitions. */
-void throttleFilterReset(int pwmValue) {
-  pwmBuffer.clear();
-  // Use while loop - cleaner for filling to capacity
-  while (!pwmBuffer.isFull()) {
-    pwmBuffer.push(pwmValue);
+int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise) {
+  const uint16_t raw = readThrottleRaw();
+  if (leavingCruise) {
+    // No pre-cruise readings may influence the first manual command.
+    leverBuffer.clear();
+    while (!leverBuffer.isFull()) leverBuffer.push(raw);
+  } else {
+    leverBuffer.push(raw);
   }
-}
 
-/** Push a new PWM sample into the smoothing buffer. */
-void throttleFilterPush(int pwmValue) {
-  pwmBuffer.push(pwmValue);
-}
-
-/** Average and return the current PWM from the smoothing buffer. */
-int throttleFilterAverage() {
-  if (pwmBuffer.isEmpty()) return 0;
-
-  // Use int32_t for clarity and avoid casts
+  // Keep lever history, not targets from a mode that may no longer be active.
+  // Map before averaging to preserve the normal per-sample rounding. The
+  // output ramp handles live switches, including reversals partway through.
   int32_t sum = 0;
-  for (uint8_t i = 0; i < pwmBuffer.size(); i++) {
-    sum += pwmBuffer[i];
+  for (uint8_t i = 0; i < leverBuffer.size(); ++i) {
+    sum += potRawToModePwm(leverBuffer[i], performance_mode);
   }
-  return sum / pwmBuffer.size();  // Integer division is fine for PWM values
+  return sum / leverBuffer.size();
 }
 
-/**
- * Read throttle input and return smoothed PWM value.
- * This is the core throttle processing pipeline without any state logic.
- * Uses mode-aware mapping so the full physical range covers the mode's
- * PWM output range (chill: 1035-1770, sport: 1035-1950).
- *
- * @param performance_mode 0 = CHILL, 1 = SPORT
- * @return Smoothed PWM value from throttle input
- */
-int getSmoothedThrottlePwm(uint8_t performance_mode) {
-  // Read and convert raw pot to mode-specific PWM range
-  int potValRaw = readThrottleRaw();
-  int targetPwm = potRawToModePwm(potValRaw, performance_mode);
+int armedOutputTick(int& prevPwm, uint8_t performance_mode, uint8_t previousMode,
+                    bool leavingCruise) {
+  const int target = getSmoothedThrottlePwm(performance_mode, leavingCruise);
 
-  // Smooth in PWM domain using ring buffer
-  throttleFilterPush(targetPwm);
-  return throttleFilterAverage();
+  if (performance_mode != 0 || leavingCruise) {
+    easingIntoChill = false;
+  } else if (previousMode != 0) {
+    easingIntoChill = true;
+  }
+  if (prevPwm <= target) easingIntoChill = false;
+
+  // Letting go during the switch means "power off now", so don't make the
+  // pilot wait out Chill's slower ramp from a Sport output.
+  if (easingIntoChill && getLastThrottleRaw() < POT_ENGAGEMENT_LEVEL) {
+    prevPwm = limitedThrottle(target, prevPwm, SPORT_MODE_RAMP_RATE);
+    return prevPwm;
+  }
+  return applyModeRampClamp(target, prevPwm, performance_mode);
 }
 
 /**
@@ -141,6 +138,7 @@ int getSmoothedThrottlePwm(uint8_t performance_mode) {
  */
 void resetThrottleState(int& prevPwm) {
   prevPwm = ESC_MIN_PWM;
+  easingIntoChill = false;
   throttleFilterClear();
 }
 

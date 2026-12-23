@@ -8,7 +8,8 @@
 extern const unsigned int DEFAULT_SCREEN_ROTATION;
 void refreshDeviceData();
 void writeDeviceData();
-bool setPerformanceModeIfDisarmed(uint8_t mode);
+enum class ModeSource { UsbSettings, Bluetooth };
+bool setRemotePerformanceMode(uint8_t mode, ModeSource source);
 void resetDeviceData();
 void poll_serial_commands();
 void send_device_data();

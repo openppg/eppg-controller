@@ -878,21 +878,45 @@ TEST_F(SettingsEmu, NvsWriteFailureWarnsAndReleasesLock) {
   EXPECT_FALSE(s_prefsMutex->held);
 }
 
-TEST_F(SettingsEmu, RemoteModeChangesRequireDisarmed) {
+TEST_F(SettingsEmu, BluetoothModeChangesAreLiveAndWaitForDisarmToSave) {
   refreshDeviceData();
-  ASSERT_TRUE(setPerformanceModeIfDisarmed(1));
-  writeDeviceData();
-  EXPECT_FALSE(setPerformanceModeIfDisarmed(2));
+  ASSERT_TRUE(setRemotePerformanceMode(0, ModeSource::Bluetooth));
+  ASSERT_EQ(readSettingsAs80().performance_mode, 0);
   for (DeviceState state : {ARMED, ARMED_CRUISING}) {
     currentState = state;
-    EXPECT_FALSE(setPerformanceModeIfDisarmed(0));
+    emuNvsResetStats();
+    ASSERT_TRUE(setRemotePerformanceMode(1, ModeSource::Bluetooth));
+    EXPECT_EQ(readPerformanceMode(deviceData), 1);
+    EXPECT_FALSE(setRemotePerformanceMode(2, ModeSource::Bluetooth));
+    EXPECT_FALSE(setRemotePerformanceMode(255, ModeSource::Bluetooth));
+    EXPECT_EQ(readPerformanceMode(deviceData), 1);
+    ASSERT_TRUE(setRemotePerformanceMode(0, ModeSource::Bluetooth));
+    EXPECT_EQ(readPerformanceMode(deviceData), 0);
+    EXPECT_EQ(currentState, state);
+    EXPECT_EQ(emuNvsStats(kUserNs).opens, 0);
+  }
+  ASSERT_TRUE(setRemotePerformanceMode(1, ModeSource::Bluetooth));
+  EXPECT_EQ(readSettingsAs80().performance_mode, 0);
+  currentState = DISARMED;
+  writeDeviceData();  // Existing disarmSystem save.
+  EXPECT_EQ(readSettingsAs80().performance_mode, 1);
+  ASSERT_TRUE(setRemotePerformanceMode(0, ModeSource::Bluetooth));
+  EXPECT_EQ(readSettingsAs80().performance_mode, 0);
+}
+
+TEST_F(SettingsEmu, UsbModeChangesStillRequireDisarmed) {
+  refreshDeviceData();
+  ASSERT_TRUE(setRemotePerformanceMode(1, ModeSource::Bluetooth));
+  for (DeviceState state : {ARMED, ARMED_CRUISING}) {
+    currentState = state;
     parse_serial_command_line(R"({"settings":{"performance_mode":0}})");
-    EXPECT_EQ(deviceData.performance_mode, 1);
+    EXPECT_EQ(readPerformanceMode(deviceData), 1);
     EXPECT_EQ(readSettingsAs80().performance_mode, 1);
   }
   currentState = DISARMED;
-  EXPECT_TRUE(setPerformanceModeIfDisarmed(0));
-  EXPECT_EQ(deviceData.performance_mode, 0);
+  parse_serial_command_line(R"({"settings":{"performance_mode":0}})");
+  EXPECT_EQ(readPerformanceMode(deviceData), 0);
+  EXPECT_EQ(readSettingsAs80().performance_mode, 0);
 }
 
 // Web-serial "settings" JSON goes through sanitize + the same NVS writer.

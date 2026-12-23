@@ -64,7 +64,6 @@
 // Forward declarations
 void disarmSystem();
 bool armSystem();
-void afterCruiseEnd();
 void setupTasks();
 void createAllSyncPrimitives();
 void audioTask(void* parameter);
@@ -197,7 +196,7 @@ void changeDeviceState(DeviceState newState) {
     if (oldState == DISARMED) {
       armSystem();
     } else if (oldState == ARMED_CRUISING) {
-      afterCruiseEnd();
+      cruisedPotVal = 0;
     }
     break;
   case ARMED_CRUISING:
@@ -1124,9 +1123,6 @@ void disarmESC() {
   // to avoid race condition with throttle task's canard instance
 }
 
-// reset smoothing
-void resetSmoothing() { throttleFilterClear(); }
-
 void resumeLEDTask() {
   vTaskResume(blinkLEDTaskHandle);  // blink LED while disarmed
 }
@@ -1151,7 +1147,6 @@ void updateArmedTime() {
 
 void disarmSystem() {
   disarmESC();
-  resetSmoothing();
   resumeLEDTask();
   runDisarmAlert();
 
@@ -1318,16 +1313,21 @@ void handleThrottle() {
   static uint16_t cruiseSetpointPWM = ESC_MIN_PWM;
   static int prevPwm = ESC_MIN_PWM;  // Previous PWM for ramping
   static bool wasCruising = false;
+  static uint8_t lastMode = 0;
   uint16_t newPWM;
 
-  // Read state once so the cruise latch and the switch below agree
+  // One mode for the whole tick, even if a phone writes during an ADC read.
   const DeviceState state = currentState;
+  const uint8_t mode = readPerformanceMode(deviceData);
+  const uint8_t previousMode = lastMode;
+  lastMode = mode;
 
   // Entering cruise: hold exactly the output this task was already sending.
   // Latching here (not via the queue from another task) means no tick can run
   // cruise on a stale setpoint. See cruiseOutputTick().
   const bool cruising = (state == ARMED_CRUISING);
   const bool enteringCruise = cruising && !wasCruising;
+  const bool leavingCruise = state == ARMED && wasCruising;
   wasCruising = cruising;
 
   // Cruise setpoint written over BLE. Drained every tick so a write left over
@@ -1352,8 +1352,7 @@ void handleThrottle() {
     // the lever; prevPwm tracks the output so leaving cruise ramps from it.
     const uint16_t heldSetpoint = cruiseSetpointPWM;
     finalPwm = cruiseOutputTick(enteringCruise, haveBleSetpoint ? &newPWM : nullptr,
-                                cruiseSetpointPWM, prevPwm,
-                                deviceData.performance_mode);
+                                cruiseSetpointPWM, prevPwm, mode);
     if (enteringCruise) {
       USBSerial.print("Cruise PWM latched at: ");
       USBSerial.println(cruiseSetpointPWM);
@@ -1365,9 +1364,9 @@ void handleThrottle() {
   }
 
   case ARMED:
-    int smoothedPwm = getSmoothedThrottlePwm(deviceData.performance_mode);
-    finalPwm =
-        applyModeRampClamp(smoothedPwm, prevPwm, deviceData.performance_mode);
+    // Only the throttle task updates the filter. On either kind of cruise
+    // exit, seed it before the first manual output, using this tick's lever.
+    finalPwm = armedOutputTick(prevPwm, mode, previousMode, leavingCruise);
     armedOutputPwm = finalPwm;
     break;
   }
@@ -1431,9 +1430,6 @@ void syncESCTelemetry() {
 
 bool throttleEngaged() { return !throttleSafe(); }
 
-// average the pot buffer
-// averagePotBuffer moved to throttle.cpp as throttleFilterAverage()
-
 // get the PPG ready to fly
 bool armSystem() {
   uint16_t arm_melody[] = {1047, 1568};
@@ -1451,21 +1447,6 @@ bool armSystem() {
   // runVibePattern(arm_vibes, 7);
   pulseVibeMotor();  // Ensure this is the active call
   return true;
-}
-
-void afterCruiseEnd() {
-  // Instead of clearing the buffer which causes throttle to drop to 0,
-  // pre-populate it with the current throttle position to ensure smooth
-  // transition
-  int currentPotVal = readThrottleRaw();
-  int currentPwmVal =
-      potRawToModePwm(currentPotVal, deviceData.performance_mode);
-
-  // Pre-fill the buffer with current pot value for smooth transition
-  throttleFilterReset(currentPwmVal);
-
-  cruisedPotVal = 0;
-  // pulseVibeMotor();
 }
 
 void playCruiseSound() {
