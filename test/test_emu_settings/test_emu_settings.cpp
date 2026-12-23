@@ -87,6 +87,8 @@ static Emu g_emu;
 
 // Globals the included sources expect from main.cpp / esc.cpp / bms.cpp.
 HardwareConfig board_config;
+SemaphoreHandle_t stateMutex = nullptr;
+volatile DeviceState currentState = DISARMED;
 bool bmsCanInitialized = false;
 bool escTwaiInitialized = false;
 bool bmpPresent = false;
@@ -402,6 +404,8 @@ class EmuFixture : public ::testing::Test {
   void SetUp() override {
     emuNvsWipe();
     emuRtosStats() = EmuRtosStats();
+    currentState = DISARMED;
+    stateMutex = xSemaphoreCreateMutex();
     g_emu = Emu();
     emuAnalogReadHook() = [](uint8_t pin) -> uint16_t {
       return pin == board_config.throttle_pin ? operatorThrottleRaw() : 0;
@@ -413,6 +417,9 @@ class EmuFixture : public ::testing::Test {
   }
 
   void TearDown() override {
+    EXPECT_FALSE(stateMutex->held);
+    vSemaphoreDelete(stateMutex);
+    stateMutex = nullptr;
     EXPECT_EQ(emuRtosStats().selfDeadlocks, 0) << "a mutex was re-taken by its holder";
     EXPECT_EQ(emuRtosStats().unbalancedGives, 0);
     EXPECT_EQ(emuNvsOpenHandleCount(), 0u) << "an NVS handle was left open";
@@ -869,6 +876,23 @@ TEST_F(SettingsEmu, NvsWriteFailureWarnsAndReleasesLock) {
   EXPECT_EQ(deviceData.theme, 0);
   ASSERT_NE(s_prefsMutex, nullptr);
   EXPECT_FALSE(s_prefsMutex->held);
+}
+
+TEST_F(SettingsEmu, RemoteModeChangesRequireDisarmed) {
+  refreshDeviceData();
+  ASSERT_TRUE(setPerformanceModeIfDisarmed(1));
+  writeDeviceData();
+  EXPECT_FALSE(setPerformanceModeIfDisarmed(2));
+  for (DeviceState state : {ARMED, ARMED_CRUISING}) {
+    currentState = state;
+    EXPECT_FALSE(setPerformanceModeIfDisarmed(0));
+    parse_serial_command_line(R"({"settings":{"performance_mode":0}})");
+    EXPECT_EQ(deviceData.performance_mode, 1);
+    EXPECT_EQ(readSettingsAs80().performance_mode, 1);
+  }
+  currentState = DISARMED;
+  EXPECT_TRUE(setPerformanceModeIfDisarmed(0));
+  EXPECT_EQ(deviceData.performance_mode, 0);
 }
 
 // Web-serial "settings" JSON goes through sanitize + the same NVS writer.
