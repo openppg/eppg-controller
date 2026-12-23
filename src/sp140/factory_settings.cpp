@@ -5,6 +5,7 @@
 // pattern: a module mutex serializes writers, and multi-key writes go through
 // the raw NVS API so each logical update is ONE commit (no torn saves).
 
+#ifdef OPENPPG_FACTORY_QC
 #include "sp140/factory_settings.h"
 
 #include "Arduino.h"
@@ -209,3 +210,4 @@ size_t factoryReadQcRecordBlob(void* out, size_t maxLen) {
   factoryUnlock();
   return readLen;
 }
+#endif  // OPENPPG_FACTORY_QC

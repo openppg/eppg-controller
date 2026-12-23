@@ -4,6 +4,7 @@
 // FIRST_BOOT_QC pure logic. Deliberately free of Arduino/FreeRTOS/NVS so the
 // native GoogleTest suite (test/test_qc) exercises the real implementation.
 
+#ifdef OPENPPG_FACTORY_QC
 #include "sp140/qc_logic.h"
 
 #include <stdio.h>
@@ -231,3 +232,4 @@ size_t qcRecordToJson(const QcRecord& r, char* out, size_t outLen) {
 
   return pos;
 }
+#endif  // OPENPPG_FACTORY_QC

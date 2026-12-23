@@ -7,6 +7,7 @@
 // direct (readESCTelemetry/updateBMSData/readThrottleRaw) and the UI is
 // pumped inline.
 
+#ifdef OPENPPG_FACTORY_QC
 #include "sp140/first_boot_qc.h"
 
 #include "Arduino.h"
@@ -576,3 +577,4 @@ void runFirstBootQc() {
   USBSerial.printf("QC: ===== FACTORY QC %s =====\n",
                    passed ? "PASSED" : "FAILED");
 }
+#endif  // OPENPPG_FACTORY_QC

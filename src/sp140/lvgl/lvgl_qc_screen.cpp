@@ -3,6 +3,7 @@
 //
 // Factory QC screen implementation. 160x128 ST7735. See lvgl_qc_screen.h.
 
+#ifdef OPENPPG_FACTORY_QC
 #include "../../../inc/sp140/lvgl/lvgl_qc_screen.h"
 #include "../../../inc/sp140/lvgl/lvgl_fonts.h"
 
@@ -249,3 +250,4 @@ void teardownQcScreen(lv_obj_t* nextScreen) {
   prompt_view = NULL;
   banner_view = NULL;
 }
+#endif  // OPENPPG_FACTORY_QC

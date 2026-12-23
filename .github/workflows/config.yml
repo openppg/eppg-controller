@@ -113,6 +113,8 @@ jobs:
           pip install -U platformio
       - name: Build ESP32S3
         run: platformio run -e OpenPPG-CESP32S3-CAN-SP140
+      - name: Reject factory QC in public firmware
+        run: python tools/check_public_firmware.py .pio/build/OpenPPG-CESP32S3-CAN-SP140/firmware.bin
       - name: Install esptool
         run: pip install esptool
       - name: Merge Binaries
