@@ -11,7 +11,9 @@
 #include "freertos/semphr.h"
 #include "../../inc/sp140/throttle.h"
 #include "../../inc/sp140/diagnostics.h"
+#ifdef OPENPPG_FACTORY_QC
 #include "../../inc/sp140/factory_settings.h"
+#endif  // OPENPPG_FACTORY_QC
 
 /**
  * WebSerial Protocol Documentation
@@ -299,6 +301,7 @@ void parse_serial_command_line(const char* json_line) {
     } else if (command == "sync") {
       send_device_data();
       return;
+#ifdef OPENPPG_FACTORY_QC
     } else if (command == "run_qc") {
       // Deliberate bench/field-service action: set the factory rerun flag and
       // reboot. The QC gate consumes the flag on the next boot — this is one
@@ -309,6 +312,7 @@ void parse_serial_command_line(const char* json_line) {
           PlannedRestartReason::USB_COMMAND_REBOOT);
       ESP.restart();
       return;
+#endif  // OPENPPG_FACTORY_QC
     } else if (command == "diag_sync") {
       diagnosticsSendJson(USBSerial);
       USBSerial.println();

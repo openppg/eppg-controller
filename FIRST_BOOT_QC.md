@@ -1,5 +1,10 @@
 # First-Boot Hardware QC + Throttle Calibration
 
+**Manufacturing only.** Build with `pio run -e sp140-factory-qc` for the bench.
+Ship release candidates and stable firmware only from the default
+`OpenPPG-CESP32S3-CAN-SP140` environment. It omits the QC boot flow, factory
+storage, serial command and BLE record even on a blank or previously failed unit.
+
 Design doc for a per-unit hardware self-test and throttle calibration that runs on the
 first flash/boot of each controller. Target: **post-8.0** (built on branch `first-boot-qc`).
 

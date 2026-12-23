@@ -20,8 +20,10 @@
 #include "sp140/ble/ota_service.h"
 #include "sp140/esc_config_relay.h"
 #include "sp140/esc_flasher_relay.h"
+#ifdef OPENPPG_FACTORY_QC
 #include "sp140/factory_settings.h"
 #include "sp140/shared-config.h"
+#endif  // OPENPPG_FACTORY_QC
 
 extern void writeDeviceData();
 extern QueueHandle_t throttleUpdateQueue;
@@ -353,6 +355,7 @@ class EscParamDataCallbacks : public NimBLECharacteristicCallbacks {
   }
 };
 
+#ifdef OPENPPG_FACTORY_QC
 // Factory QC record fetch — same paged-fetch pattern as EscParamDataCallbacks:
 // the app writes a 4-byte LE offset cursor, then reads back up to 240 bytes of
 // the stored QC JSON record from that offset. Empty read = no record stored or
@@ -384,6 +387,7 @@ class QcRecordDataCallbacks : public NimBLECharacteristicCallbacks {
         reinterpret_cast<uint8_t*>(record + offset_), n);
   }
 };
+#endif  // OPENPPG_FACTORY_QC
 
 // ESC config relay status characteristic (read + notify). Returns the latched
 // session status so the app can poll until a terminal result (the design's
@@ -608,11 +612,13 @@ void initConfigBleService(NimBLEServer* server, const std::string& uniqueId) {
       NimBLEUUID(ESC_RELAY_NOTIFY_UUID), kNotifyReadSecure);
 #endif  // ESC_RELAY_BLE_CHARS
 
+#ifdef OPENPPG_FACTORY_QC
   // Factory QC record (paged fetch: write offset, read chunk).
   NimBLECharacteristic* qcRecordData = configService->createCharacteristic(
       NimBLEUUID(QC_RECORD_UUID), kReadWriteSecure);
   static QcRecordDataCallbacks qcRecordDataCallbacks;
   qcRecordData->setCallbacks(&qcRecordDataCallbacks);
+#endif  // OPENPPG_FACTORY_QC
 
   NimBLEService* deviceInfoService = server->createService(NimBLEUUID(DEVICE_INFO_SERVICE_UUID));
   NimBLECharacteristic* manufacturer = deviceInfoService->createCharacteristic(

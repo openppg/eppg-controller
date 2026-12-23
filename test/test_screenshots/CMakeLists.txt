@@ -97,6 +97,7 @@ target_include_directories(screenshot_tests PRIVATE
 )
 
 target_compile_definitions(screenshot_tests PRIVATE
+  OPENPPG_FACTORY_QC
   LV_CONF_INCLUDE_SIMPLE
   LV_LVGL_H_INCLUDE_SIMPLE
   ARDUINO=1
