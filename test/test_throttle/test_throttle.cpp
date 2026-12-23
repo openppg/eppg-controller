@@ -150,15 +150,66 @@ TEST(ThrottleTest, ApplyModeRampClamp) {
     result = applyModeRampClamp(1500, prevPwm, 1);
     EXPECT_EQ(result, 1062);     // Should ramp by SPORT_MODE_RAMP_RATE (27)
 
-    // Test CHILL mode max PWM clamping
+    // A previous Sport output above Chill's cap must come down smoothly.
     prevPwm = 1840;
     result = applyModeRampClamp(1900, prevPwm, 0);
-    EXPECT_EQ(result, 1770);     // Should clamp to CHILL_MODE_MAX_PWM
+    EXPECT_EQ(result, 1824);
+    for (int i = 0; i < 5; ++i) applyModeRampClamp(1900, prevPwm, 0);
+    EXPECT_EQ(prevPwm, CHILL_MODE_MAX_PWM);
 
     // Test SPORT mode allows higher PWM
     prevPwm = 1840;
     result = applyModeRampClamp(1900, prevPwm, 1);
     EXPECT_EQ(result, 1867);     // Should ramp by 27, not clamp yet
+}
+
+TEST(ThrottleTest, SteadyLeverSwitchRampsBothWaysAcrossEntireAdcRange) {
+    for (int raw = 0; raw <= 4095; ++raw) {
+        setTestAnalogReadValue(raw);
+        for (uint8_t mode : {0, 1}) {
+            int prev = potRawToModePwm(raw, 1 - mode);
+            getSmoothedThrottlePwm(1 - mode, true);
+            const int target = potRawToModePwm(raw, mode);
+            const int ticks = mode ? 7 : 12;
+            for (int tick = 0; tick <= ticks; ++tick) {
+                const int before = prev;
+                const int out = applyModeRampClamp(getSmoothedThrottlePwm(mode), prev, mode);
+                ASSERT_GE(out, std::min(before, target)) << raw;
+                ASSERT_LE(out, std::max(before, target)) << raw;
+                ASSERT_LE(out - before, SPORT_MODE_RAMP_RATE) << raw;
+                ASSERT_LE(before - out, CHILL_MODE_RAMP_RATE * DECEL_MULTIPLIER) << raw;
+                if (tick + 1 >= ticks) ASSERT_EQ(out, target) << raw;
+            }
+        }
+    }
+}
+
+TEST(ThrottleTest, CruiseHoldsThroughModeChangesAndExitsTowardFreshTrigger) {
+    int prev = 1600;
+    setTestAnalogReadValue(3150);
+    ASSERT_EQ(getSmoothedThrottlePwm(0, true), prev);
+    uint16_t held = 0;
+    ASSERT_EQ(cruiseOutputTick(true, nullptr, held, prev, 0), 1600);
+    setTestAnalogReadValue(0);
+    const uint16_t trim = 1300;
+    cruiseOutputTick(false, &trim, held, prev, 0);
+    for (int i = 0; i < 20; ++i) cruiseOutputTick(false, nullptr, held, prev, 0);
+    ASSERT_EQ(prev, trim);
+    for (uint8_t mode : {1, 0}) {
+        EXPECT_EQ(cruiseOutputTick(false, nullptr, held, prev, mode), trim);
+        EXPECT_EQ(held, trim);
+    }
+    // Seven stale 1600 samples would pull the first command UP after release.
+    EXPECT_EQ(applyModeRampClamp(getSmoothedThrottlePwm(0, true), prev, 0), 1284);
+    EXPECT_EQ(getSmoothedThrottlePwm(0), ESC_MIN_PWM);
+
+    // Taking over with more trigger after a switch uses the new mode's map.
+    ASSERT_EQ(cruiseOutputTick(true, nullptr, held, prev, 0), 1284);
+    ASSERT_EQ(cruiseOutputTick(false, nullptr, held, prev, 1), 1284);
+    setTestAnalogReadValue(4095);
+    const int fresh = getSmoothedThrottlePwm(1, true);
+    EXPECT_EQ(fresh, ESC_MAX_PWM);
+    EXPECT_EQ(applyModeRampClamp(fresh, prev, 1), 1284 + SPORT_MODE_RAMP_RATE);
 }
 
 // Test deceleration clamping at ESC minimum floor
@@ -177,66 +228,149 @@ TEST(ThrottleTest, ApplyModeRampClampDecelToFloor) {
     EXPECT_EQ(prevPwm, 1035);
 }
 
-// Test throttle filter functions
 TEST(ThrottleTest, ThrottleFiltering) {
-    // Clear buffer first
     throttleFilterClear();
-
-    // Empty buffer should return 0
-    EXPECT_EQ(throttleFilterAverage(), 0);
-
-    // Add some values and test averaging
-    throttleFilterPush(1000);
-    EXPECT_EQ(throttleFilterAverage(), 1000);
-
-    throttleFilterPush(1200);
-    EXPECT_EQ(throttleFilterAverage(), 1100);  // (1000+1200)/2
-
-    throttleFilterPush(1400);
-    EXPECT_EQ(throttleFilterAverage(), 1200);  // (1000+1200+1400)/3
-
-    // Test reset functionality
-    throttleFilterReset(1500);
-    EXPECT_EQ(throttleFilterAverage(), 1500);  // Should be filled with 1500
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1035);
+    setTestAnalogReadValue(1365);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1187);  // (1035 + 1340) / 2
+    setTestAnalogReadValue(2730);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1340);
+    EXPECT_EQ(getSmoothedThrottlePwm(1, true), 1645);
 }
 
-// Test throttle filter ring buffer rollover (capacity = 8)
 TEST(ThrottleTest, ThrottleFilterRollover) {
     throttleFilterClear();
-
-    // Fill exactly to capacity
-    throttleFilterPush(1000);
-    throttleFilterPush(1100);
-    throttleFilterPush(1200);
-    throttleFilterPush(1300);
-    throttleFilterPush(1400);
-    throttleFilterPush(1500);
-    throttleFilterPush(1600);
-    throttleFilterPush(1700);
-    EXPECT_EQ(throttleFilterAverage(), 1350);  // (1000..1700)/8
-
-    // Push beyond capacity: oldest entries should roll off
-    throttleFilterPush(1800);                  // Buffer now 1100..1800
-    EXPECT_EQ(throttleFilterAverage(), 1450);
-
-    throttleFilterPush(1900);                  // Buffer now 1200..1900
-    EXPECT_EQ(throttleFilterAverage(), 1550);
+    setTestAnalogReadValue(0);
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MIN_PWM);
+    setTestAnalogReadValue(4095);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1149);  // Seven idle samples and one full
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1263);
+    for (int i = 0; i < 6; ++i) getSmoothedThrottlePwm(1);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MAX_PWM);
 }
 
-// Test resetThrottleState function
 TEST(ThrottleTest, ResetThrottleState) {
     int prevPwm = 1500;
-
-    // Add some values to buffer first
-    throttleFilterPush(1200);
-    throttleFilterPush(1300);
-    throttleFilterPush(1400);
-
-    // Reset should clear buffer and reset prevPwm
+    setTestAnalogReadValue(4095);
+    getSmoothedThrottlePwm(1, true);
     resetThrottleState(prevPwm);
+    EXPECT_EQ(prevPwm, ESC_MIN_PWM);
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MIN_PWM);
+}
 
-    EXPECT_EQ(prevPwm, 1035);              // Should reset to ESC_MIN_PWM
-    EXPECT_EQ(throttleFilterAverage(), 0); // Buffer should be empty
+TEST(ThrottleTest, SwitchingBackMidRampUsesLatestModeOnTheVeryNextTick) {
+    for (int raw = 0; raw <= 4095; ++raw) {
+        setTestAnalogReadValue(raw);
+        for (uint8_t mode : {0, 1}) {
+            for (int hold = 1; hold <= 12; ++hold) {
+                const int start = getSmoothedThrottlePwm(1 - mode, true);
+                int prev = start;
+                for (int tick = 0; tick < hold; ++tick) {
+                    applyModeRampClamp(getSmoothedThrottlePwm(mode), prev, mode);
+                }
+                if (prev == start) continue;
+                const int before = prev;
+                const int out = applyModeRampClamp(getSmoothedThrottlePwm(1 - mode), prev, 1 - mode);
+                ASSERT_LT(std::abs(out - start), std::abs(before - start)) << raw;
+                ASSERT_GE(out, std::min(start, before));
+                ASSERT_LE(out, std::max(start, before));
+            }
+        }
+    }
+}
+
+// Settles the output at `raw` in `mode`, as if the lever had been held there.
+static int settleArmed(int raw, uint8_t mode) {
+    int prev = ESC_MIN_PWM;
+    resetThrottleState(prev);
+    setTestAnalogReadValue(raw);
+    for (int i = 0; i < 200; ++i) armedOutputTick(prev, mode, mode, false);
+    return prev;
+}
+
+// Ticks until idle after the lever is let go.
+static int ticksToIdle(int& prev, uint8_t mode, uint8_t previousMode) {
+    setTestAnalogReadValue(0);
+    for (int tick = 1; tick <= 200; ++tick) {
+        const int before = prev;
+        const int out = armedOutputTick(prev, mode, previousMode, false);
+        previousMode = mode;
+        EXPECT_LE(out, before);
+        EXPECT_LE(before - out, SPORT_MODE_RAMP_RATE * DECEL_MULTIPLIER);
+        EXPECT_GE(out, ESC_MIN_PWM);
+        if (out == ESC_MIN_PWM) return tick;
+    }
+    return -1;
+}
+
+TEST(ThrottleTest, LettingGoDuringSwitchToChillFallsAtSportRate) {
+    int prev = settleArmed(4095, 1);
+    const int sport = ticksToIdle(prev, 1, 1);
+    prev = settleArmed(4095, 0);
+    const int chill = ticksToIdle(prev, 0, 0);
+    EXPECT_EQ(sport, 17);   // 340 ms
+    EXPECT_EQ(chill, 46);   // 920 ms, unchanged
+
+    // Let go on the same tick as the switch, or anywhere during the ramp.
+    for (int raw = 400; raw <= 4095; raw += 5) {
+        prev = settleArmed(raw, 1);
+        const int sportTicks = ticksToIdle(prev, 1, 1);
+        for (int held = 0; held <= 11; ++held) {
+            prev = settleArmed(raw, 1);
+            uint8_t previousMode = 1;
+            for (int i = 0; i < held; ++i) {
+                armedOutputTick(prev, 0, previousMode, false);
+                previousMode = 0;
+            }
+            if (held > 0 && prev <= potRawToModePwm(raw, 0)) break;  // switch finished
+            ASSERT_LE(ticksToIdle(prev, 0, previousMode), sportTicks) << raw << " held " << held;
+        }
+    }
+}
+
+TEST(ThrottleTest, FasterLetGoIsLimitedToTheSwitch) {
+    // Lever still held: the switch itself keeps Chill's gentle ramp.
+    int prev = settleArmed(4095, 1);
+    EXPECT_EQ(armedOutputTick(prev, 0, 1, false), 1934);
+    // Easing off part way is still Chill's rate.
+    setTestAnalogReadValue(2048);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1918);
+    // Let go: Sport's rate. Squeeze again: straight back to Chill's.
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1864);
+    setTestAnalogReadValue(4095);
+    EXPECT_GE(armedOutputTick(prev, 0, 0, false), 1864 - 16);
+
+    // Once the switch has finished, letting go is ordinary Chill.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    for (int i = 0; i < 20; ++i) armedOutputTick(prev, 0, 0, false);
+    ASSERT_EQ(prev, CHILL_MODE_MAX_PWM);
+    EXPECT_EQ(ticksToIdle(prev, 0, 0), 46);
+
+    // Neither a disarm nor a cruise exit carries it over.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    resetThrottleState(prev);
+    prev = 1500;
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1484);
+    prev = settleArmed(2048, 1);
+    armedOutputTick(prev, 0, 1, false);
+    prev = 1500;
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, true), 1484);
+    EXPECT_EQ(armedOutputTick(prev, 0, 0, false), 1468);
+
+    // Switching back to Sport part way ends it.
+    prev = settleArmed(4095, 1);
+    armedOutputTick(prev, 0, 1, false);
+    armedOutputTick(prev, 1, 0, false);
+    setTestAnalogReadValue(0);
+    const int before = prev;
+    EXPECT_EQ(armedOutputTick(prev, 1, 1, false), before - 54);
 }
 
 // Test getSmoothedThrottlePwm mode-aware mapping + smoothing behavior

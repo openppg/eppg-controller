@@ -62,7 +62,7 @@ TEST(RingBuffer, ClearResetsAfterWrap) {
 }
 
 TEST(RingBuffer, FillToCapacityLikeThrottleReset) {
-  // Mirrors throttleFilterReset(): clear, then push until full.
+  // Mirrors the throttle filter refill on cruise exit: clear, then push until full.
   FixedRingBuffer<int, 8> buf;
   buf.push(1);
   buf.push(2);
