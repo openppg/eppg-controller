@@ -4,6 +4,7 @@
 #include "Arduino.h"
 #include <ArduinoJson.h>
 #include "sp140/device_settings.h"
+#include "sp140/device_state.h"
 #include "sp140/globals.h"
 #include "../../inc/sp140/esp32s3-config.h"
 #include <nvs.h>  // Raw NVS API for both load and the batched (single-commit) write
@@ -274,6 +275,20 @@ void resetDeviceData() {
   USBSerial.println(F("Device data reset to defaults and saved to Preferences"));
 }
 
+// Use the same mutex as changeDeviceState so arming cannot occur between
+// checking the state and changing the throttle mapping. Keep NVS I/O outside.
+bool setPerformanceModeIfDisarmed(uint8_t mode) {
+  extern SemaphoreHandle_t stateMutex;
+  extern volatile DeviceState currentState;
+  if (mode > 1 || !stateMutex || xSemaphoreTake(stateMutex, 0) != pdTRUE) {
+    return false;
+  }
+  const bool allowed = currentState == DISARMED;
+  if (allowed) deviceData.performance_mode = mode;
+  xSemaphoreGive(stateMutex);
+  return allowed;
+}
+
 /**
  * Parse commands from Serial connection
  * Handles commands like reboot to bootloader and sync device settings
@@ -346,7 +361,8 @@ void parse_serial_command_line(const char* json_line) {
       }
 
       if (!settings["performance_mode"].isNull()) {
-        deviceData.performance_mode = settings["performance_mode"].as<int>();
+        const int mode = settings["performance_mode"].as<int>();
+        setPerformanceModeIfDisarmed(mode == 1 ? 1 : 0);
       }
 
       if (!settings["theme"].isNull()) {
