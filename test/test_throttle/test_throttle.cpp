@@ -168,9 +168,9 @@ TEST(ThrottleTest, SteadyLeverSwitchRampsBothWaysAcrossEntireAdcRange) {
         setTestAnalogReadValue(raw);
         for (uint8_t mode : {0, 1}) {
             int prev = potRawToModePwm(raw, 1 - mode);
-            throttleFilterReset(prev);
+            getSmoothedThrottlePwm(1 - mode, true);
             const int target = potRawToModePwm(raw, mode);
-            const int ticks = mode ? 8 : 12;
+            const int ticks = mode ? 7 : 12;
             for (int tick = 0; tick <= ticks; ++tick) {
                 const int before = prev;
                 const int out = applyModeRampClamp(getSmoothedThrottlePwm(mode), prev, mode);
@@ -186,7 +186,8 @@ TEST(ThrottleTest, SteadyLeverSwitchRampsBothWaysAcrossEntireAdcRange) {
 
 TEST(ThrottleTest, CruiseHoldsThroughModeChangesAndExitsTowardFreshTrigger) {
     int prev = 1600;
-    throttleFilterReset(prev);
+    setTestAnalogReadValue(3150);
+    ASSERT_EQ(getSmoothedThrottlePwm(0, true), prev);
     uint16_t held = 0;
     ASSERT_EQ(cruiseOutputTick(true, nullptr, held, prev, 0), 1600);
     setTestAnalogReadValue(0);
@@ -227,66 +228,57 @@ TEST(ThrottleTest, ApplyModeRampClampDecelToFloor) {
     EXPECT_EQ(prevPwm, 1035);
 }
 
-// Test throttle filter functions
 TEST(ThrottleTest, ThrottleFiltering) {
-    // Clear buffer first
     throttleFilterClear();
-
-    // Empty buffer should return 0
-    EXPECT_EQ(throttleFilterAverage(), 0);
-
-    // Add some values and test averaging
-    throttleFilterPush(1000);
-    EXPECT_EQ(throttleFilterAverage(), 1000);
-
-    throttleFilterPush(1200);
-    EXPECT_EQ(throttleFilterAverage(), 1100);  // (1000+1200)/2
-
-    throttleFilterPush(1400);
-    EXPECT_EQ(throttleFilterAverage(), 1200);  // (1000+1200+1400)/3
-
-    // Test reset functionality
-    throttleFilterReset(1500);
-    EXPECT_EQ(throttleFilterAverage(), 1500);  // Should be filled with 1500
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1035);
+    setTestAnalogReadValue(1365);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1187);  // (1035 + 1340) / 2
+    setTestAnalogReadValue(2730);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1340);
+    EXPECT_EQ(getSmoothedThrottlePwm(1, true), 1645);
 }
 
-// Test throttle filter ring buffer rollover (capacity = 8)
 TEST(ThrottleTest, ThrottleFilterRollover) {
     throttleFilterClear();
-
-    // Fill exactly to capacity
-    throttleFilterPush(1000);
-    throttleFilterPush(1100);
-    throttleFilterPush(1200);
-    throttleFilterPush(1300);
-    throttleFilterPush(1400);
-    throttleFilterPush(1500);
-    throttleFilterPush(1600);
-    throttleFilterPush(1700);
-    EXPECT_EQ(throttleFilterAverage(), 1350);  // (1000..1700)/8
-
-    // Push beyond capacity: oldest entries should roll off
-    throttleFilterPush(1800);                  // Buffer now 1100..1800
-    EXPECT_EQ(throttleFilterAverage(), 1450);
-
-    throttleFilterPush(1900);                  // Buffer now 1200..1900
-    EXPECT_EQ(throttleFilterAverage(), 1550);
+    setTestAnalogReadValue(0);
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MIN_PWM);
+    setTestAnalogReadValue(4095);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1149);  // Seven idle samples and one full
+    EXPECT_EQ(getSmoothedThrottlePwm(1), 1263);
+    for (int i = 0; i < 6; ++i) getSmoothedThrottlePwm(1);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MAX_PWM);
 }
 
-// Test resetThrottleState function
 TEST(ThrottleTest, ResetThrottleState) {
     int prevPwm = 1500;
-
-    // Add some values to buffer first
-    throttleFilterPush(1200);
-    throttleFilterPush(1300);
-    throttleFilterPush(1400);
-
-    // Reset should clear buffer and reset prevPwm
+    setTestAnalogReadValue(4095);
+    getSmoothedThrottlePwm(1, true);
     resetThrottleState(prevPwm);
+    EXPECT_EQ(prevPwm, ESC_MIN_PWM);
+    setTestAnalogReadValue(0);
+    EXPECT_EQ(getSmoothedThrottlePwm(1), ESC_MIN_PWM);
+}
 
-    EXPECT_EQ(prevPwm, 1035);              // Should reset to ESC_MIN_PWM
-    EXPECT_EQ(throttleFilterAverage(), 0); // Buffer should be empty
+TEST(ThrottleTest, SwitchingBackMidRampUsesLatestModeOnTheVeryNextTick) {
+    for (int raw = 0; raw <= 4095; ++raw) {
+        setTestAnalogReadValue(raw);
+        for (uint8_t mode : {0, 1}) {
+            for (int hold = 1; hold <= 12; ++hold) {
+                const int start = getSmoothedThrottlePwm(1 - mode, true);
+                int prev = start;
+                for (int tick = 0; tick < hold; ++tick) {
+                    applyModeRampClamp(getSmoothedThrottlePwm(mode), prev, mode);
+                }
+                if (prev == start) continue;
+                const int before = prev;
+                const int out = applyModeRampClamp(getSmoothedThrottlePwm(1 - mode), prev, 1 - mode);
+                ASSERT_LT(std::abs(out - start), std::abs(before - start)) << raw;
+                ASSERT_GE(out, std::min(start, before));
+                ASSERT_LE(out, std::max(start, before));
+            }
+        }
+    }
 }
 
 // Test getSmoothedThrottlePwm mode-aware mapping + smoothing behavior

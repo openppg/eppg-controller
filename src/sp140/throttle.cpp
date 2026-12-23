@@ -8,7 +8,7 @@
 extern HardwareConfig board_config;
 
 // Owned exclusively by the throttle task, including disarm and cruise exit.
-static CircularBuffer<int, 8> pwmBuffer;
+static CircularBuffer<uint16_t, 8> leverBuffer;
 static volatile uint16_t last_pot_raw = 0;
 
 /**
@@ -85,59 +85,28 @@ int applyModeRampClamp(int pwmAvg, int& prevPwm, uint8_t performance_mode) {
   return prevPwm;
 }
 
-// Buffer helpers
-/** Clear all samples from the internal PWM smoothing buffer. */
 static void throttleFilterClear() {
-  pwmBuffer.clear();
+  leverBuffer.clear();
 }
 
-/** Clear and pre-fill the buffer with the given PWM value for smooth transitions. */
-static void throttleFilterReset(int pwmValue) {
-  pwmBuffer.clear();
-  // Use while loop - cleaner for filling to capacity
-  while (!pwmBuffer.isFull()) {
-    pwmBuffer.push(pwmValue);
-  }
-}
-
-/** Push a new PWM sample into the smoothing buffer. */
-static void throttleFilterPush(int pwmValue) {
-  pwmBuffer.push(pwmValue);
-}
-
-/** Average and return the current PWM from the smoothing buffer. */
-static int throttleFilterAverage() {
-  if (pwmBuffer.isEmpty()) return 0;
-
-  // Use int32_t for clarity and avoid casts
-  int32_t sum = 0;
-  for (uint8_t i = 0; i < pwmBuffer.size(); i++) {
-    sum += pwmBuffer[i];
-  }
-  return sum / pwmBuffer.size();  // Integer division is fine for PWM values
-}
-
-/**
- * Read throttle input and return smoothed PWM value.
- * This is the core throttle processing pipeline without any state logic.
- * Uses mode-aware mapping so the full physical range covers the mode's
- * PWM output range (chill: 1035-1770, sport: 1035-1950).
- *
- * @param performance_mode 0 = CHILL, 1 = SPORT
- * @param leavingCruise Seed all eight samples from the current lever on manual takeover.
- * @return Smoothed PWM value from throttle input
- */
 int getSmoothedThrottlePwm(uint8_t performance_mode, bool leavingCruise) {
-  // Read and convert raw pot to mode-specific PWM range
-  int potValRaw = readThrottleRaw();
-  int targetPwm = potRawToModePwm(potValRaw, performance_mode);
-
+  const uint16_t raw = readThrottleRaw();
   if (leavingCruise) {
-    throttleFilterReset(targetPwm);
+    // No pre-cruise readings may influence the first manual command.
+    leverBuffer.clear();
+    while (!leverBuffer.isFull()) leverBuffer.push(raw);
   } else {
-    throttleFilterPush(targetPwm);
+    leverBuffer.push(raw);
   }
-  return throttleFilterAverage();
+
+  // Keep lever history, not targets from a mode that may no longer be active.
+  // Map before averaging to preserve the normal per-sample rounding. The
+  // output ramp handles live switches, including reversals partway through.
+  int32_t sum = 0;
+  for (uint8_t i = 0; i < leverBuffer.size(); ++i) {
+    sum += potRawToModePwm(leverBuffer[i], performance_mode);
+  }
+  return sum / leverBuffer.size();
 }
 
 /**

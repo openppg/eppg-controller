@@ -1428,9 +1428,6 @@ void syncESCTelemetry() {
 
 bool throttleEngaged() { return !throttleSafe(); }
 
-// average the pot buffer
-// averagePotBuffer moved to throttle.cpp as throttleFilterAverage()
-
 // get the PPG ready to fly
 bool armSystem() {
   uint16_t arm_melody[] = {1047, 1568};
