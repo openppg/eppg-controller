@@ -74,6 +74,7 @@ void pulseVibration(uint16_t duration_ms, uint8_t intensity);
  */
 void stopVibration();
 
+#ifdef OPENPPG_FACTORY_QC
 /**
  * @brief Directly sets motor PWM intensity, bypassing the queue/task.
  *
@@ -83,5 +84,6 @@ void stopVibration();
  * @param intensity The vibration intensity (0-255).
  */
 void vibeDirectSet(uint8_t intensity);
+#endif  // OPENPPG_FACTORY_QC
 
 #endif  // INC_SP140_VIBRATION_PWM_H_

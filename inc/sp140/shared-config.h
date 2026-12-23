@@ -17,6 +17,7 @@
 #define POT_MIN_VALUE         0       // 12 bit ADC //TODO: use calibration and store in EEPROM
 #define POT_MAX_VALUE         4095    // 12 bit ADC //TODO: use calibration and store in EEPROM
 
+#ifdef OPENPPG_FACTORY_QC
 // FIRST_BOOT_QC tuning (see FIRST_BOOT_QC.md). The live throttle mapping does
 // NOT use the calibration in v8.1 — capture only; the mapping switch is v8.2.
 #define QC_MIN_SPAN                 2000   // reject cal if raw span below this
@@ -31,5 +32,6 @@
 #define QC_CAN_POLL_INTERVAL_MS     200
 #define QC_CAL_STEP_TIMEOUT_MS      60000  // per calibration step (operator paced)
 #define QC_RECORD_JSON_MAX          768    // QC record JSON buffer (IDs + checks)
+#endif  // OPENPPG_FACTORY_QC
 
 #endif  // INC_SP140_SHARED_CONFIG_H_

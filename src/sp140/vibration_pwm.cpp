@@ -52,6 +52,7 @@ bool initVibeMotor() {
   return true;
 }
 
+#ifdef OPENPPG_FACTORY_QC
 /**
  * Directly set motor PWM, bypassing the queue/task. Pre-task contexts only
  * (factory QC): vibeTask does not exist yet, so queued requests would sit
@@ -61,6 +62,7 @@ void vibeDirectSet(uint8_t intensity) {
   if (!ENABLE_VIBE) return;
   ledcWrite(VIBE_PWM_CHANNEL, intensity);
 }
+#endif  // OPENPPG_FACTORY_QC
 
 /**
  * Pulse the vibration motor with a single 400ms pulse (non-blocking)
