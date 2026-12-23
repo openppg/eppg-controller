@@ -13,6 +13,7 @@
 #include "sp140/ble.h"
 #include "sp140/ble/ble_ids.h"
 #include "sp140/ble/ble_utils.h"
+#include "sp140/device_settings.h"
 #include "sp140/device_state.h"
 #include "sp140/globals.h"
 #include "sp140/throttle.h"
@@ -25,7 +26,6 @@
 #include "sp140/shared-config.h"
 #endif  // OPENPPG_FACTORY_QC
 
-extern void writeDeviceData();
 extern QueueHandle_t throttleUpdateQueue;
 extern volatile DeviceState currentState;
 
@@ -67,21 +67,18 @@ class MetricAltCallbacks : public NimBLECharacteristicCallbacks {
 };
 
 class PerformanceModeCallbacks : public NimBLECharacteristicCallbacks {
+  void onRead(NimBLECharacteristic* characteristic, NimBLEConnInfo&) override {
+    characteristic->setValue(&deviceData.performance_mode, sizeof(deviceData.performance_mode));
+  }
+
   void onWrite(NimBLECharacteristic* characteristic, NimBLEConnInfo& connInfo) override {
-    (void)connInfo;
     std::string value = characteristic->getValue();
-    if (value.length() != 1) {
-      USBSerial.println("Invalid value length - expected 1 byte");
+    if (value.length() != 1 || !setPerformanceModeIfDisarmed(static_cast<uint8_t>(value[0]))) {
+      // NimBLE caches the received value before invoking onWrite.
+      onRead(characteristic, connInfo);
+      USBSerial.println("Performance mode write rejected");
       return;
     }
-
-    uint8_t mode = value[0];
-    if (mode > 1) {
-      USBSerial.println("Invalid performance mode value");
-      return;
-    }
-
-    deviceData.performance_mode = mode;
     ::writeDeviceData();
     USBSerial.println("Performance mode saved to Preferences");
   }
@@ -515,8 +512,7 @@ void initConfigBleService(NimBLEServer* server, const std::string& uniqueId) {
       kReadWriteSecure);
   static PerformanceModeCallbacks performanceModeCallbacks;
   performanceMode->setCallbacks(&performanceModeCallbacks);
-  int performanceValue = deviceData.performance_mode ? 1 : 0;
-  performanceMode->setValue(performanceValue);
+  performanceMode->setValue(&deviceData.performance_mode, sizeof(deviceData.performance_mode));
 
   NimBLECharacteristic* screenRotation = configService->createCharacteristic(
       NimBLEUUID(SCREEN_ROTATION_UUID),

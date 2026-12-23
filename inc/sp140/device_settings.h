@@ -8,6 +8,7 @@
 extern const unsigned int DEFAULT_SCREEN_ROTATION;
 void refreshDeviceData();
 void writeDeviceData();
+bool setPerformanceModeIfDisarmed(uint8_t mode);
 void resetDeviceData();
 void poll_serial_commands();
 void send_device_data();
