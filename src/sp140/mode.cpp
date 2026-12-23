@@ -19,12 +19,7 @@ void writeDeviceData();
  * @param update_display Whether to update the display after switching modes
  */
 void perfModeSwitch() {
-  // 0=CHILL 1=SPORT 2=LUDICROUS?!
-  if (deviceData.performance_mode == 0) {
-    deviceData.performance_mode = 1;
-  } else {
-    deviceData.performance_mode = 0;
-  }
+  storePerformanceMode(deviceData, readPerformanceMode(deviceData) == 0 ? 1 : 0);
 
   if (currentState == DISARMED) {
     writeDeviceData();

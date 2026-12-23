@@ -6,6 +6,7 @@
 #include "sp140/device_settings.h"
 #include "sp140/device_state.h"
 #include "sp140/globals.h"
+#include "sp140/mode.h"
 #include "../../inc/sp140/esp32s3-config.h"
 #include <nvs.h>  // Raw NVS API for both load and the batched (single-commit) write
 #include "freertos/FreeRTOS.h"
@@ -224,7 +225,7 @@ void writeDeviceData() {
                            sizeof(deviceData.sea_pressure)) == ESP_OK);
   success &= (nvs_set_u8(handle, KEY_METRIC_TEMP, deviceData.metric_temp ? 1 : 0) == ESP_OK);
   success &= (nvs_set_u8(handle, KEY_METRIC_ALT, deviceData.metric_alt ? 1 : 0) == ESP_OK);
-  success &= (nvs_set_u8(handle, KEY_PERFORMANCE_MODE, deviceData.performance_mode) == ESP_OK);
+  success &= (nvs_set_u8(handle, KEY_PERFORMANCE_MODE, readPerformanceMode(deviceData)) == ESP_OK);
   success &= (nvs_set_u8(handle, KEY_THEME, deviceData.theme) == ESP_OK);
   success &= (nvs_set_u16(handle, KEY_ARMED_TIME, deviceData.armed_time) == ESP_OK);
   success &= (nvs_set_u8(handle, KEY_REVISION, deviceData.revision) == ESP_OK);
@@ -275,17 +276,20 @@ void resetDeviceData() {
   USBSerial.println(F("Device data reset to defaults and saved to Preferences"));
 }
 
-// Use the same mutex as changeDeviceState so arming cannot occur between
-// checking the state and changing the throttle mapping. Keep NVS I/O outside.
-bool setPerformanceModeIfDisarmed(uint8_t mode) {
+// Only the dedicated BLE mode control is live in flight. USB settings remain
+// disarmed-only and the USB handler saves the whole settings batch itself.
+bool setRemotePerformanceMode(uint8_t mode, ModeSource source) {
   extern SemaphoreHandle_t stateMutex;
   extern volatile DeviceState currentState;
-  if (mode > 1 || !stateMutex || xSemaphoreTake(stateMutex, 0) != pdTRUE) {
+  if (mode > 1 || !stateMutex || xSemaphoreTake(stateMutex, pdMS_TO_TICKS(20)) != pdTRUE) {
     return false;
   }
-  const bool allowed = currentState == DISARMED;
-  if (allowed) deviceData.performance_mode = mode;
+  const bool disarmed = currentState == DISARMED;
+  const bool allowed = disarmed || source == ModeSource::Bluetooth;
+  if (allowed) storePerformanceMode(deviceData, mode);
   xSemaphoreGive(stateMutex);
+  // Avoid a flash transaction on a live switch. disarmSystem saves settings.
+  if (disarmed && source == ModeSource::Bluetooth) writeDeviceData();
   return allowed;
 }
 
@@ -362,7 +366,7 @@ void parse_serial_command_line(const char* json_line) {
 
       if (!settings["performance_mode"].isNull()) {
         const int mode = settings["performance_mode"].as<int>();
-        setPerformanceModeIfDisarmed(mode == 1 ? 1 : 0);
+        setRemotePerformanceMode(mode == 1 ? 1 : 0, ModeSource::UsbSettings);
       }
 
       if (!settings["theme"].isNull()) {
@@ -432,7 +436,7 @@ void send_device_data() {
   doc["ar_tme"] = deviceData.armed_time;
   doc["m_tmp"] = deviceData.metric_temp;
   doc["m_alt"] = deviceData.metric_alt;
-  doc["prf"] = deviceData.performance_mode;
+  doc["prf"] = readPerformanceMode(deviceData);
   doc["sea_p"] = deviceData.sea_pressure;
   doc["thm"] = deviceData.theme;
 
@@ -475,8 +479,8 @@ bool sanitizeDeviceData() {
     changed = true;
   }
   // Ensure performance_mode is either 0 or 1, default to 0
-  if (deviceData.performance_mode > 1) {
-    deviceData.performance_mode = 0;
+  if (readPerformanceMode(deviceData) > 1) {
+    storePerformanceMode(deviceData, 0);
     changed = true;
   }
   // Ensure theme is either 0 or 1, default to 0
