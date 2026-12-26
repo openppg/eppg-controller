@@ -11,7 +11,8 @@ void writeDeviceData();
 enum class ModeSource { UsbSettings, Bluetooth };
 bool setRemotePerformanceMode(uint8_t mode, ModeSource source);
 void resetDeviceData();
-void poll_serial_commands();
+void poll_serial_commands(bool acceptCommands);
+bool takeUSBPairingRequest();
 void send_device_data();
 bool sanitizeDeviceData();
 
